@@ -7,7 +7,9 @@ import type {
   ContactResponse,
 } from "../types";
 
-const API_BASE = "http://localhost:8000/api";
+const API_BASE =
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? "http://localhost:8000/api" : "/api");
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
