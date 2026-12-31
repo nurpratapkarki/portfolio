@@ -10,22 +10,87 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/4.2/ref/settings/
 """
 
+import os
+import sys
 from pathlib import Path
+
+import dj_database_url
+from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
+REPO_ROOT = BASE_DIR.parent
 
+# Load Neon / local environment files without overriding existing process env vars.
+for env_file in (
+    REPO_ROOT / '.env.local',
+    REPO_ROOT / '.env',
+    BASE_DIR / '.env.local',
+    BASE_DIR / '.env',
+):
+    if env_file.exists():
+        load_dotenv(env_file, override=False)
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _env_list(name: str, default: list[str]) -> list[str]:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    return [item.strip() for item in raw.split(',') if item.strip()]
+
+
+IS_SERVERLESS = any(
+    os.getenv(var) for var in ('K_SERVICE', 'CLOUD_RUN_JOB', 'VERCEL', 'RENDER')
+)
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = 'django-insecure-0k6mcvp_r!06f@d_0g!ccr_*78!z@gm2z=cs9cbty7oi^k#9_w'
+SECRET_KEY = os.getenv(
+    'DJANGO_SECRET_KEY',
+    'django-insecure-0k6mcvp_r!06f@d_0g!ccr_*78!z@gm2z=cs9cbty7oi^k#9_w',
+)
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = True
+DEBUG = _env_bool('DJANGO_DEBUG', default=not IS_SERVERLESS)
 
-ALLOWED_HOSTS = []
+ALLOWED_HOSTS = _env_list(
+    'DJANGO_ALLOWED_HOSTS',
+    [
+        'nurpratapkarki.com.np',
+        'www.nurpratapkarki.com.np',
+        '.vercel.app',
+        '.run.app',
+        '.cloud.run',
+        'localhost',
+        '127.0.0.1',
+    ],
+)
+
+CSRF_TRUSTED_ORIGINS = _env_list(
+    'DJANGO_CSRF_TRUSTED_ORIGINS',
+    [
+        'https://nurpratapkarki.com.np',
+        'https://www.nurpratapkarki.com.np',
+        'https://*.vercel.app',
+        'https://*.run.app',
+        'https://*.cloud.run',
+        'http://localhost:8000',
+        'http://127.0.0.1:8000',
+        'http://localhost:5173',
+    ],
+)
+
+SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
+USE_X_FORWARDED_HOST = True
 
 
 # Application definition
@@ -45,6 +110,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    'whitenoise.middleware.WhiteNoiseMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -76,14 +142,45 @@ WSGI_APPLICATION = 'nurpratapkarki.wsgi.application'
 
 
 # Database
-# https://docs.djangoproject.com/en/4.2/ref/settings/#databases
-
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-    }
+# Use Neon direct (unpooled) connection for schema migrations/admin CLI commands,
+# and pooled connection (PgBouncer) for serverless web requests.
+_DIRECT_DB_COMMANDS = {
+    'migrate',
+    'makemigrations',
+    'dbshell',
+    'dumpdata',
+    'loaddata',
+    'flush',
+    'sqlmigrate',
+    'test',
 }
+_is_direct_command = len(sys.argv) > 1 and sys.argv[1] in _DIRECT_DB_COMMANDS
+_use_unpooled = _env_bool('USE_UNPOOLED_DB', default=_is_direct_command)
+_database_url = (
+    os.getenv('DATABASE_URL_UNPOOLED') or os.getenv('DATABASE_URL')
+    if _use_unpooled
+    else os.getenv('DATABASE_URL') or os.getenv('DATABASE_URL_UNPOOLED')
+)
+
+if _database_url:
+    _db_config = dj_database_url.parse(
+        _database_url,
+        conn_max_age=0,
+        conn_health_checks=True,
+        ssl_require=True,
+    )
+    # PgBouncer transaction pooling (Neon -pooler endpoint) does not support
+    # named server-side cursors across transactions.
+    if '-pooler.' in _database_url:
+        _db_config['DISABLE_SERVER_SIDE_CURSORS'] = True
+    DATABASES = {'default': _db_config}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
 
 
 # Password validation
@@ -117,19 +214,36 @@ USE_I18N = True
 USE_TZ = True
 
 
-# Static files (CSS, JavaScript, Images)
-# https://docs.djangoproject.com/en/4.2/howto/static-files/
+# Static files (CSS, JavaScript, Images) and React SPA bundle
+STATIC_URL = '/static/'
+STATIC_ROOT = BASE_DIR / 'staticfiles'
+FRONTEND_DIST_DIR = REPO_ROOT / 'frontend' / 'dist'
 
-STATIC_URL = 'static/'
+STORAGES = {
+    'default': {
+        'BACKEND': 'django.core.files.storage.FileSystemStorage',
+    },
+    'staticfiles': {
+        'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage',
+    },
+}
+
+if FRONTEND_DIST_DIR.exists():
+    WHITENOISE_ROOT = FRONTEND_DIST_DIR
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
 
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-CORS_ALLOWED_ORIGINS = [
-    'http://localhost:5173',
-]
+CORS_ALLOWED_ORIGINS = _env_list(
+    'DJANGO_CORS_ALLOWED_ORIGINS',
+    [
+        'http://localhost:5173',
+        'https://nurpratapkarki.com.np',
+        'https://www.nurpratapkarki.com.np',
+    ],
+)
 
 REST_FRAMEWORK = {
     'DEFAULT_RENDERER_CLASSES': [
